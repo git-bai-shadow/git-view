@@ -1,0 +1,20 @@
+{
+  "name": "git-view",
+  "private": true,
+  "version": "0.1.0",
+  "description": "git-view · 给新手的 Git 可视化交互工作台",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c blue,green \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "npm -w server run dev",
+    "dev:web": "npm -w web run dev",
+    "build": "npm -w web run build",
+    "start": "npm -w server run start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
