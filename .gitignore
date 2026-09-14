@@ -3,3 +3,5 @@ dist/
 *.local
 server/data/
 gui-test-screenshots/
+# WorkBuddy 会话记忆，属于本地产物，不随源码入库
+.workbuddy/
