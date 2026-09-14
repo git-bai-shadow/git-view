@@ -4,6 +4,7 @@ import {
   type Commit,
   type CommitDetail,
   type FileAction,
+  type PresetCmd,
   type RepoInfo,
   type RecentRepo,
   type SandboxLesson,
@@ -45,10 +46,11 @@ interface AppState {
   loadRecents: () => Promise<void>;
   openRepo: (path: string) => Promise<void>;
   closeRepo: () => void;
-  refresh: () => Promise<void>;
+  refresh: (silent?: boolean) => Promise<void>;
   selectCommit: (sha: string | null) => void;
   setError: (msg: string | null) => void;
   gitAction: (cmd: string, fn: (repo: string) => Promise<unknown>) => Promise<boolean>;
+  runPreset: (cmd: PresetCmd) => Promise<{ ok: boolean; output?: string }>;
   runFileAction: (action: FileAction, paths: string[], cmd: string, unborn?: boolean) => Promise<void>;
   commitStaged: (message: string, cmd: string) => Promise<boolean>;
   checkoutBranch: (branch: string, create: boolean, cmd: string) => Promise<boolean>;
@@ -121,10 +123,15 @@ export const useStore = create<AppState>()((set, get) => ({
       lesson: null, // 离开当前仓库即退出课程上下文
     }),
 
-  refresh: async () => {
+  /**
+   * 重新读取仓库状态。
+   * silent=true 用于自动轮询：不显示加载态、不清空现有数据，避免每隔几秒闪一下。
+   */
+  refresh: async (silent = false) => {
     const repo = get().repo;
     if (!repo) return;
-    set({ graphLoading: true, error: null });
+    if (silent && get().graphLoading) return; // 上一次还没回来，跳过本轮
+    if (!silent) set({ graphLoading: true, error: null });
     try {
       const [graph, status, files, branches] = await Promise.all([
         api.graph(repo.path),
@@ -177,6 +184,23 @@ export const useStore = create<AppState>()((set, get) => ({
       // 失败也可能改变了仓库状态（如合并冲突），刷新让界面反映现状
       await get().refresh();
       return false;
+    }
+  },
+
+  runPreset: async (cmd) => {
+    const repo = get().repo;
+    if (!repo) return { ok: false };
+    try {
+      const { output } = await api.runPreset(repo.path, cmd.id);
+      get().addJournal({ cmd: cmd.cmd, ok: true, msg: output ?? undefined });
+      await get().refresh();
+      return { ok: true, output: output || undefined };
+    } catch (err: any) {
+      const msg = err?.message ?? "操作失败";
+      get().addJournal({ cmd: cmd.cmd, ok: false, msg });
+      set({ error: msg });
+      await get().refresh();
+      return { ok: false };
     }
   },
 

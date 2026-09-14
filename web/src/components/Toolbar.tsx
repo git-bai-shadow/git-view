@@ -1,6 +1,6 @@
 import { useStore } from "../store";
 
-export function Toolbar() {
+export function Toolbar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const repo = useStore((s) => s.repo);
   const graphLoading = useStore((s) => s.graphLoading);
   const refresh = useStore((s) => s.refresh);
@@ -19,7 +19,17 @@ export function Toolbar() {
         <span className="gbadge border-[#a371f7]/50 bg-[#a371f7]/20 text-[#d2a8ff]">教学模式 · 沙盒仓库</span>
       )}
       <span className="flex-1" />
-      <button onClick={() => refresh()} className="gbtn">
+      <button
+        onClick={onOpenPalette}
+        className="gbtn"
+        title="打开常用命令面板（Ctrl/Cmd + K）"
+      >
+        ⌘ 常用命令
+        <kbd className="ml-1 rounded border border-white/20 bg-black/25 px-1 font-mono text-[10px] text-white/50">
+          Ctrl+K
+        </kbd>
+      </button>
+      <button onClick={() => refresh()} className="gbtn" title="重新读取仓库状态（快捷键 r）">
         {graphLoading ? "刷新中…" : "刷新"}
       </button>
       <button onClick={closeRepo} className="gbtn">

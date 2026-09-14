@@ -4,6 +4,7 @@ import { useStore } from "../store";
 import { BranchDialog } from "./BranchDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ConflictDialog } from "./ConflictDialog";
+import { FileDiffDialog } from "./FileDiffDialog";
 
 const STATE_BADGE = {
   added: { label: "新增", cls: "border-[#3fb950]/40 bg-[#3fb950]/15 text-[#7ee787]" },
@@ -29,11 +30,13 @@ function FileRow({
   zone,
   onAction,
   onOpenConflict,
+  onOpenDiff,
 }: {
   file: WorkFile;
   zone: "staged" | "work";
   onAction: (kind: FileActionKind, file: WorkFile) => void;
   onOpenConflict: (path: string) => void;
+  onOpenDiff: (path: string) => void;
 }) {
   const badge =
     zone === "staged"
@@ -62,9 +65,13 @@ function FileRow({
           {path}
         </button>
       ) : (
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-white/65" title={path}>
+        <button
+          className="min-w-0 flex-1 truncate text-left font-mono text-[11px] text-white/65 transition hover:text-white hover:underline"
+          title={`${path}（点击查看差异）`}
+          onClick={() => onOpenDiff(file.path)}
+        >
           {path}
-        </span>
+        </button>
       )}
       <span className="flex shrink-0 items-center gap-1">
         {file.conflict ? (
@@ -72,15 +79,23 @@ function FileRow({
             解决
           </button>
         ) : zone === "staged" ? (
-          <button
-            className={btn}
-            title={`git reset HEAD -- ${file.path}`}
-            onClick={() => onAction("unstage", file)}
-          >
-            取消暂存
-          </button>
+          <>
+            <button className={btn} onClick={() => onOpenDiff(file.path)} title="查看这段改动的差异">
+              查看差异
+            </button>
+            <button
+              className={btn}
+              title={`git reset HEAD -- ${file.path}`}
+              onClick={() => onAction("unstage", file)}
+            >
+              取消暂存
+            </button>
+          </>
         ) : (
           <>
+            <button className={btn} onClick={() => onOpenDiff(file.path)} title="查看这段改动的差异">
+              查看差异
+            </button>
             <button
               className={btn}
               title={`git add ${file.path}`}
@@ -140,6 +155,7 @@ export function WorkPanel() {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [branchDialog, setBranchDialog] = useState(false);
   const [conflictPath, setConflictPath] = useState<string | null>(null);
+  const [diffFile, setDiffFile] = useState<{ path: string; zone: "work" | "staged" } | null>(null);
 
   const conflictFiles = files.filter((f) => f.conflict);
   const stagedFiles = files.filter((f) => f.staged);
@@ -244,21 +260,60 @@ export function WorkPanel() {
           <div className="glass-danger m-3 rounded-xl p-3">
             <div className="text-xs font-semibold text-[#ffa8a2]">⚔ 变基进行中</div>
             <p className="mt-1 text-[11px] leading-4 text-white/55">
-              解决冲突并暂存后，在终端执行 git rebase --continue；或直接中止变基。
+              变基会一个一个地重放提交，遇到冲突就停下来等你裁决。冲突文件在下面点开解决并暂存后，
+              点「继续」接着重放剩下的提交。
             </p>
-            <button
-              className="gbtn gbtn-danger mt-2 !py-1 !text-[11px]"
-              onClick={() =>
-                setConfirm({
-                  title: "中止变基",
-                  desc: "放弃这次变基，仓库回到变基前的状态。",
-                  cmd: "git rebase --abort",
-                    run: () => gitAction("git rebase --abort", (r) => api.abortRebase(r)),
-                })
-              }
-            >
-              中止变基
-            </button>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <button
+                className="gbtn !px-2.5 !py-1 !text-[11px]"
+                disabled={conflictFiles.length > 0}
+                title={
+                  conflictFiles.length > 0
+                    ? "还有冲突文件没解决，先把它们都解决并暂存"
+                    : "git rebase --continue"
+                }
+                onClick={() =>
+                  gitAction("git rebase --continue", (r) => api.runPreset(r, "rebase-continue"))
+                }
+              >
+                继续 git rebase --continue
+              </button>
+              {conflictFiles.length > 0 && (
+                <span className="self-center text-[10px] text-[#ffd479]">
+                  还有 {conflictFiles.length} 个冲突待解决
+                </span>
+              )}
+              <button
+                className="gbtn gbtn-danger !px-2.5 !py-1 !text-[11px]"
+                title="git rebase --skip（当前这个提交不会出现在新历史上）"
+                onClick={() =>
+                  setConfirm({
+                    title: "跳过当前提交",
+                    desc: "跳过变基当前停留的这个提交，它的改动不会出现在新历史上。想保留改动请不要跳过。",
+                    cmd: "git rebase --skip",
+                    run: () =>
+                      gitAction("git rebase --skip", (r) => api.runPreset(r, "rebase-skip")),
+                  })
+                }
+              >
+                跳过本次提交
+              </button>
+              <button
+                className="gbtn gbtn-danger !px-2.5 !py-1 !text-[11px]"
+                title="git rebase --abort"
+                onClick={() =>
+                  setConfirm({
+                    title: "中止变基",
+                    desc: "放弃这次变基，仓库回到开始变基之前的状态。已完成的部分会被撤销。",
+                    cmd: "git rebase --abort",
+                    run: () =>
+                      gitAction("git rebase --abort", (r) => api.runPreset(r, "rebase-abort")),
+                  })
+                }
+              >
+                中止变基（回到起点）
+              </button>
+            </div>
           </div>
         )}
 
@@ -324,7 +379,14 @@ export function WorkPanel() {
             <div className="px-2 py-1 text-[11px] text-white/30">没有已暂存的文件</div>
           ) : (
             stagedFiles.map((f) => (
-              <FileRow key={`s-${f.path}`} file={f} zone="staged" onAction={onAction} onOpenConflict={setConflictPath} />
+              <FileRow
+                key={`s-${f.path}`}
+                file={f}
+                zone="staged"
+                onAction={onAction}
+                onOpenConflict={setConflictPath}
+                onOpenDiff={(p) => setDiffFile({ path: p, zone: "staged" })}
+              />
             ))
           )}
         </Section>
@@ -335,7 +397,14 @@ export function WorkPanel() {
             <div className="px-2 py-1 text-[11px] text-white/30">工作区干净，没有待处理的修改 🎉</div>
           ) : (
             workFiles.map((f) => (
-              <FileRow key={`w-${f.path}`} file={f} zone="work" onAction={onAction} onOpenConflict={setConflictPath} />
+              <FileRow
+                key={`w-${f.path}`}
+                file={f}
+                zone="work"
+                onAction={onAction}
+                onOpenConflict={setConflictPath}
+                onOpenDiff={(p) => setDiffFile({ path: p, zone: "work" })}
+              />
             ))
           )}
         </Section>
@@ -465,6 +534,13 @@ export function WorkPanel() {
       )}
       {branchDialog && <BranchDialog onClose={() => setBranchDialog(false)} />}
       {conflictPath && <ConflictDialog path={conflictPath} onClose={() => setConflictPath(null)} />}
+      {diffFile && (
+        <FileDiffDialog
+          path={diffFile.path}
+          initialZone={diffFile.zone}
+          onClose={() => setDiffFile(null)}
+        />
+      )}
     </div>
   );
 }

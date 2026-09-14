@@ -68,6 +68,15 @@ export interface LessonCheck {
   detail: string;
 }
 
+export interface PresetCmd {
+  id: string;
+  group: "日常" | "保存现场" | "继续 / 中止";
+  label: string;
+  desc: string;
+  cmd: string;
+  danger: boolean;
+}
+
 export interface DiffLine {
   type: "ctx" | "add" | "del" | "meta";
   oldNo: number | null;
@@ -157,6 +166,8 @@ export const api = {
   commit: (repo: string, sha: string) =>
     req<{ commit: CommitDetail }>(`/api/commit?repo=${enc(repo)}&sha=${enc(sha)}`),
   files: (repo: string) => req<{ files: WorkFile[] }>(`/api/files?repo=${enc(repo)}`),
+  diff: (repo: string, path: string, zone: "work" | "staged") =>
+    req<{ files: DiffFile[] }>(`/api/diff?repo=${enc(repo)}&path=${enc(path)}&zone=${zone}`),
   branches: (repo: string) => req<{ branches: string[] }>(`/api/branches?repo=${enc(repo)}`),
   act: (repo: string, action: FileAction, paths: string[], unborn = false) =>
     req<{ ok: boolean }>(`/api/actions/${action}`, post({ repo, paths, unborn })),
@@ -190,4 +201,7 @@ export const api = {
     req<{ repoPath: string; lesson: LessonInfo }>("/api/sandbox/create", post({ lessonId })),
   sandboxCheck: (lessonId: string, repoPath: string) =>
     req<LessonCheck>("/api/sandbox/check", post({ lessonId, repoPath })),
+  presets: () => req<{ presets: PresetCmd[] }>("/api/presets"),
+  runPreset: (repo: string, id: string) =>
+    req<{ ok: boolean; output: string | null }>("/api/actions/preset", post({ repo, id })),
 };

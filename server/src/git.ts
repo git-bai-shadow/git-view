@@ -12,6 +12,23 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * 仓库边界失效：操作的目录已经不是一个 git 仓库根目录。
+ * 这是「绝不能被上层吞掉」的错误——否则界面会显示成「仓库很干净」这种假象。
+ */
+export class RepoBoundaryError extends GitError {
+  constructor(message: string) {
+    super(message);
+    this.name = "RepoBoundaryError";
+  }
+}
+
+/** 只吞掉普通 git 失败，边界错误必须继续往上抛 */
+function swallowNonBoundary(err: unknown, fallback: string): string {
+  if (err instanceof RepoBoundaryError) throw err;
+  return fallback;
+}
+
 function translate(raw: string): string | null {
   if (/not a git repository/i.test(raw)) return "该目录不是 git 仓库";
   if (/must be run in a work tree/i.test(raw)) return "该目录是裸仓库（bare）或位于 .git 目录内，没有工作区，无法打开";
@@ -30,7 +47,57 @@ function translate(raw: string): string | null {
   return null;
 }
 
+const ROOT_CHECK_TTL = 1000;
+const rootCache = new Map<string, { top: string; ts: number }>();
+
+function samePath(a: string, b: string): boolean {
+  const x = path.resolve(a);
+  const y = path.resolve(b);
+  return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+/**
+ * 仓库边界护栏。
+ *
+ * git 命令是从 repo 目录往上找最近的一个 .git 才确定操作范围的。如果这个仓库的 .git
+ * 因为任何原因没了（误删、磁盘问题、沙盒清理），命令就会静默地命中**外层**的那个仓库，
+ * 读写完全不是这个目录里的东西——这在教学沙盒里尤其危险。
+ *
+ * 所以每次真正动仓库之前都校验一次：这里必须本身就是 git 仓库的根目录，否则直接拒绝。
+ * 结果按 repo 缓存 1 秒，避免一个刷新动作多跑好几个进程。
+ */
+async function ensureRepoRoot(repo: string): Promise<void> {
+  const abs = path.resolve(repo);
+  const now = Date.now();
+  const hit = rootCache.get(abs);
+  if (hit && now - hit.ts < ROOT_CHECK_TTL) return;
+  let top = "";
+  try {
+    const { stdout } = await exec("git", ["-C", abs, "rev-parse", "--show-toplevel"], {
+      windowsHide: true,
+    });
+    top = stdout.trim();
+  } catch {
+    top = "";
+  }
+  if (top && samePath(top, abs)) {
+    rootCache.set(abs, { top, ts: now });
+    return;
+  }
+  // 校验不通过：立刻清掉缓存，下一次必须重新判定，绝不能让失败结果被缓存命中
+  rootCache.delete(abs);
+  throw new RepoBoundaryError(
+    `仓库边界校验失败：${abs} 已不是一个 git 仓库根目录，为避免误操作到外层仓库，本次操作已中止`
+  );
+}
+
+// 这些命令本身就是「发现/创建」仓库用的，此刻还没有.repo 边界可言，跳过校验
+const ROOT_CHECK_SKIP = new Set(["rev-parse", "init", "clone", "version", "help"]);
+
 export async function runGit(repo: string, args: string[], maxBuffer = 20 * 1024 * 1024): Promise<string> {
+  if (!ROOT_CHECK_SKIP.has(args[0])) {
+    await ensureRepoRoot(repo);
+  }
   try {
     const { stdout } = await exec(
       "git",
@@ -39,6 +106,8 @@ export async function runGit(repo: string, args: string[], maxBuffer = 20 * 1024
     );
     return stdout;
   } catch (err: any) {
+    // 仓库可能在操作过程中失效，清掉缓存让下一次重新校验
+    rootCache.delete(path.resolve(repo));
     if (err?.code === "ENOENT") {
       throw new GitError("未找到 git 命令，请确认已安装 Git 并加入 PATH");
     }
@@ -188,7 +257,9 @@ export interface StatusInfo {
 }
 
 export async function getStatus(repo: string): Promise<StatusInfo> {
-  const out = await runGit(repo, ["status", "--porcelain=v2", "--branch"]).catch(() => "");
+  const out = await runGit(repo, ["status", "--porcelain=v2", "--branch"]).catch((e) =>
+    swallowNonBoundary(e, "")
+  );
   const info: StatusInfo = {
     branch: null,
     upstream: null,
@@ -275,7 +346,7 @@ export async function getWorkFiles(repo: string): Promise<WorkFile[]> {
     "--porcelain=v2",
     "--branch",
     "--untracked-files=all",
-  ]).catch(() => "");
+  ]).catch((e) => swallowNonBoundary(e, ""));
   const files: WorkFile[] = [];
   for (const line of out.split(/\r?\n/)) {
     if (line.startsWith("1 ") || line.startsWith("2 ")) {
@@ -564,6 +635,74 @@ export interface DiffFile {
   additions: number;
   deletions: number;
   hunks: DiffHunk[];
+}
+
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+export type DiffZone = "work" | "staged";
+
+/**
+ * 单个文件的差异。
+ * - zone="work"：工作区 vs 暂存区（还没 git add 的改动）
+ * - zone="staged"：暂存区 vs HEAD（已经 git add、还没提交的改动）
+ * 未跟踪文件 git diff 不会产出内容，这里退回直接读文件、按「全部新增」展示。
+ */
+export async function getFileDiff(
+  repo: string,
+  filePath: string,
+  zone: DiffZone
+): Promise<DiffFile[]> {
+  const p = assertInsideRepo(repo, filePath);
+  const base = ["diff", "--no-color", "--unified=3", "--no-ext-diff"];
+  let out: string;
+  if (zone === "staged") {
+    try {
+      out = await runGit(repo, [...base, "--cached", "--", p]);
+    } catch {
+      // 还没有任何提交时 HEAD 不存在，改为与空树比较
+      out = await runGit(repo, [...base, EMPTY_TREE, "--", p]);
+    }
+  } else {
+    out = await runGit(repo, [...base, "--", p]);
+  }
+
+  const parsed = parseUnifiedDiff(out);
+  if (parsed.length > 0) return parsed;
+  if (zone === "staged") return parsed; // 暂存区已包含全部改动时本就可能没有差异
+
+  let buf: Buffer;
+  try {
+    buf = await fs.readFile(path.resolve(repo, p));
+  } catch {
+    return [];
+  }
+  if (buf.includes(0)) {
+    return [{ path: p, status: "added", binary: true, additions: 0, deletions: 0, hunks: [] }];
+  }
+  const lines = buf.toString("utf8").split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return [
+    {
+      path: p,
+      status: "added",
+      binary: false,
+      additions: lines.length,
+      deletions: 0,
+      hunks: lines.length
+        ? [
+            {
+              header: `@@ -0,0 +1,${lines.length} @@`,
+              lines: lines.map((text, i) => ({
+                type: "add" as const,
+                oldNo: null,
+                newNo: i + 1,
+                text,
+              })),
+            },
+          ]
+        : [],
+    },
+  ];
 }
 
 export interface CommitDetail {

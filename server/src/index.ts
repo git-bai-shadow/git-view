@@ -12,6 +12,8 @@ import {
   getWorkFiles,
   getCommitDetail,
   getBranches,
+  getFileDiff,
+  type DiffZone,
   getRemotes,
   validatePaths,
   stageFiles,
@@ -36,6 +38,7 @@ import {
 import { listDir } from "./dirlist.js";
 import { loadRecents, pushRecent } from "./recents.js";
 import { listLessons, createSandbox, checkSandbox } from "./lessons.js";
+import { listPresetCommands, runPreset } from "./presets.js";
 
 const app = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024 });
 
@@ -85,6 +88,15 @@ app.get("/api/commit", async (req: any) => {
 });
 
 app.get("/api/files", async (req: any) => ({ files: await getWorkFiles(requireRepo(req)) }));
+
+app.get("/api/diff", async (req: any) => {
+  const repo = requireRepo(req);
+  const q = query(req);
+  const filePath = String(q.path ?? "");
+  const zone: DiffZone = q.zone === "staged" ? "staged" : "work";
+  if (!filePath.trim()) throw new GitError("缺少文件路径");
+  return { files: await getFileDiff(repo, filePath, zone) };
+});
 
 app.get("/api/branches", async (req: any) => ({ branches: await getBranches(requireRepo(req)) }));
 
@@ -215,6 +227,15 @@ app.post("/api/sandbox/check", async (req: any) => {
   const lessonId = String(req.body?.lessonId ?? "");
   const repoPath = String(req.body?.repoPath ?? "");
   return checkSandbox(lessonId, repoPath);
+});
+
+app.get("/api/presets", async () => ({ presets: listPresetCommands() }));
+
+app.post("/api/actions/preset", async (req: any) => {
+  const repo = requireBodyRepo(req);
+  const id = String(req.body?.id ?? "");
+  const output = await runPreset(repo, id);
+  return { ok: true, output: output || null };
 });
 
 app.setErrorHandler((err: any, _req, reply) => {
